@@ -15,7 +15,11 @@ interface WorkflowChecks {
   /** Whether workflows can select a provider; only asked when no default provider resolves. */
   providers: CheckResult;
   allowEmptyProviderInventory: boolean;
+  /** `undefined` means selection is unknown; doctor must not skip a provider. */
+  providerSelections?: ProviderDiagnosticSelections;
 }
+
+export type ProviderDiagnosticSelections = ReadonlyMap<string, ReadonlySet<string | undefined>>;
 
 const providers = (status: CheckResult['status'], message: string): CheckResult => ({
   label: 'Workflow providers',
@@ -59,6 +63,7 @@ export async function checkWorkflows(cwd = process.cwd()): Promise<WorkflowCheck
     files: filesCheck,
     providers: check,
     allowEmptyProviderInventory,
+    providerSelections: deriveProviderSelections(config, workflows),
   });
   if (config.assistant !== undefined)
     return withProviders(providers('skip', 'default provider configured'));
@@ -71,6 +76,57 @@ export async function checkWorkflows(cwd = process.cwd()): Promise<WorkflowCheck
 
 type MergedConfig = Awaited<ReturnType<typeof loadMergedConfig>>;
 type Discovered = Awaited<ReturnType<typeof discoverWorkflowsWithConfig>>;
+
+/**
+ * Selection-aware diagnostics use the same model resolution as a run. A config
+ * or workflow that fails to resolve leaves the whole selection unknown rather
+ * than claiming an unselected provider is safe to skip.
+ */
+function deriveProviderSelections(
+  config: MergedConfig,
+  workflows: Discovered['workflows']
+): ProviderDiagnosticSelections | undefined {
+  const selections = new Map<string, Set<string | undefined>>();
+  const select = (provider: string, model?: string): void => {
+    const models = selections.get(provider) ?? new Set<string | undefined>();
+    models.add(model);
+    selections.set(provider, models);
+  };
+
+  const assistantModels = assistantModelDefaults(config);
+  if (config.assistant !== undefined) select(config.assistant, assistantModels[config.assistant]);
+  for (const [provider, assistant] of Object.entries(config.assistants)) {
+    if (assistant !== undefined && Object.keys(assistant).length > 0)
+      select(provider, assistantModels[provider]);
+  }
+  for (const preset of Object.values(config.tiers ?? {})) select(preset.provider, preset.model);
+  for (const preset of Object.values(config.aliases ?? {})) select(preset.provider, preset.model);
+
+  try {
+    const aiProfile = buildAiProfile(config.assistant, {
+      repoTiers: config.tiers,
+      repoAliases: config.aliases,
+    });
+    for (const { workflow } of workflows) {
+      const scope = resolveWorkflowModelScope(
+        workflow,
+        config.assistant,
+        assistantModels,
+        aiProfile
+      );
+      for (const requirement of collectRunCredentialRequirements(providerRegistry, workflow, {
+        config,
+        aiProfile,
+        scope,
+      })) {
+        select(requirement.provider, requirement.model);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return selections;
+}
 
 /** Without a default provider, fails on the first workflow that needs one. */
 function checkProviderSelection(

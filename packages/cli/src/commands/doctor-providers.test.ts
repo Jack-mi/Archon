@@ -90,6 +90,61 @@ describe('provider diagnostics', () => {
       { label: 'custom diagnostics', status: 'fail', message: 'plugin failed' },
     ]);
   });
+
+  it('an omitted provider is present but unused and is not diagnosed', async () => {
+    const diagnose = mock(async () => ({ checks: [] }));
+    const checks = await checkProviderDiagnostics(
+      'pi',
+      { diagnose },
+      async () => ({ assistants: { claude: {}, codex: {} } }),
+      undefined,
+      new Map()
+    );
+    expect(checks).toEqual([
+      { label: 'pi diagnostics', status: 'skip', message: 'present but unused' },
+    ]);
+    expect(diagnose).not.toHaveBeenCalled();
+  });
+
+  it('diagnoses each selected model with that model as its assistant default', async () => {
+    const diagnose = mock(async () => ({
+      checks: [{ id: 'one', label: 'One', status: 'ok' as const, message: 'healthy' }],
+    }));
+    const checks = await checkProviderDiagnostics(
+      'pi',
+      { diagnose },
+      async () => ({
+        assistants: { claude: {}, codex: {}, pi: { model: 'pi/configured' } },
+      }),
+      undefined,
+      new Map([['pi', new Set(['pi/model-a', 'pi/model-b'])]])
+    );
+    expect(diagnose).toHaveBeenNthCalledWith(1, {
+      assistantConfig: { model: 'pi/model-a' },
+      signal: expect.any(AbortSignal),
+    });
+    expect(diagnose).toHaveBeenNthCalledWith(2, {
+      assistantConfig: { model: 'pi/model-b' },
+      signal: expect.any(AbortSignal),
+    });
+    expect(checks).toHaveLength(2);
+  });
+
+  it('a selected Pi without a model keeps the provider remedy', async () => {
+    const { PiProvider } = await import('@archon/providers/community/pi');
+    const checks = await checkProviderDiagnostics(
+      'pi',
+      new PiProvider(),
+      async () => ({ assistants: { claude: {}, codex: {}, pi: {} } }),
+      undefined,
+      new Map([['pi', new Set([undefined])]])
+    );
+    expect(checks.find(check => check.label === 'pi: Pi backend credentials')).toEqual({
+      label: 'pi: Pi backend credentials',
+      status: 'fail',
+      message: expect.stringContaining('Pi provider requires a model.'),
+    });
+  });
 });
 
 describe('bundled deprecated providers', () => {

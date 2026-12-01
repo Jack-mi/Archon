@@ -7,6 +7,7 @@ import { setPlatformPolicies } from '@archon/core/platforms/registry';
 import { removeTempTree } from '@archon/paths/test-utils';
 import { clearRegistry, providerRegistry, registerProvider } from '@archon/providers';
 import { registerBuiltinProviders } from '@archon/providers/in-process';
+import { registerCommunityProviders } from '@archon/providers/in-process';
 import { descriptor } from '@archon/providers/claude/descriptor';
 import type { CheckResult } from './doctor-check';
 import { checkInstalledProviders } from './doctor-providers';
@@ -61,6 +62,7 @@ beforeEach(async () => {
   clearRegistry();
   clearConfigCache();
   registerBuiltinProviders();
+  registerCommunityProviders();
   await writeFile(join(project, '.archon/config.yaml'), configText);
   output = spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -208,4 +210,48 @@ test('a workflow file that does not load fails Workflow files with or without a 
     expectBrokenFile(withDefault);
     expect(withDefault.providers.status).toBe('skip');
   }
+});
+
+test('provider selections use the run resolver across every selection surface', async () => {
+  for (const [, text, expected] of [
+    ['default assistant', `${configText}assistant: pi\n`, new Set([undefined])],
+    [
+      'assistant config',
+      `${configText}assistant: codex\nassistants:\n  pi:\n    model: pi/model\n`,
+      new Set(['pi/model']),
+    ],
+    [
+      'tier',
+      `${configText}assistant: codex\ntiers:\n  large:\n    provider: pi\n    model: pi/model\n`,
+      new Set(['pi/model']),
+    ],
+    [
+      'alias',
+      `${configText}assistant: codex\naliases:\n  '@pi':\n    provider: pi\n    model: pi/model\n`,
+      new Set(['pi/model']),
+    ],
+  ] as const) {
+    await writeFile(join(project, '.archon/config.yaml'), text);
+    clearConfigCache();
+    await workflow('  - id: ai\n    prompt: hello\n');
+    const result = await checkWorkflows();
+    expect(result.providerSelections?.get('pi')).toEqual(expected);
+  }
+  await writeFile(join(project, '.archon/config.yaml'), configText);
+  clearConfigCache();
+  for (const body of [
+    '  - id: ai\n    provider: pi\n    prompt: hello\n',
+    '  - id: ai\n    provider: pi\n    model: pi/model\n    prompt: hello\n',
+  ]) {
+    await workflow(body);
+    const result = await checkWorkflows();
+    expect(result.providerSelections?.get('pi')).toEqual(
+      new Set(body.includes('model:') ? ['pi/model'] : [undefined])
+    );
+    expect(result.providers.status).toBe('pass');
+  }
+  await workflow('  - id: ai\n    provider: codex\n    prompt: hello\n');
+  const unused = await checkWorkflows();
+  expect(unused.providerSelections?.has('pi')).toBe(false);
+  expect(unused.providerSelections?.get('codex')).toEqual(new Set([undefined]));
 });
