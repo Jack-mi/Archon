@@ -200,6 +200,28 @@ describe('bundled deprecated providers', () => {
     }
   );
 
+  const explicitSelections = [
+    ['workflow node', new Map([['old', new Set([undefined])]])] as const,
+    ['tier', new Map([['old', new Set(['old/model'])]])] as const,
+    ['alias', new Map([['old', new Set(['old/model'])]])] as const,
+  ];
+  it.each(explicitSelections)(
+    'selection through a $selection runs deprecated provider diagnostics',
+    async (_selection, selections) => {
+      const checks = await checkProviderDiagnostics(
+        'old',
+        undefined,
+        async () => ({ assistant: 'codex', assistants: { claude: {}, codex: {} } }),
+        undefined,
+        selections
+      );
+      expect(checks).toEqual([
+        { label: 'old: Runtime', status: 'fail', message: 'old executable not found on PATH' },
+      ]);
+      expect(diagnose).toHaveBeenCalled();
+    }
+  );
+
   const selections: {
     selection: string;
     config: Pick<MergedConfig, 'assistant' | 'assistants'>;

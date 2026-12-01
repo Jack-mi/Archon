@@ -109,10 +109,10 @@ export async function checkProviderDiagnostics(
     let config: ProviderSelection | undefined;
     if (!provider) {
       const registration = getRegistration(id);
-      // A deprecated provider stays bundled whether or not anyone uses it, so its
-      // runtime is only worth checking for a user who selected or configured it.
-      // A config that fails to load selects nothing; the Config files check reports it.
-      if (registration.deprecationNotice) {
+      // Without selections, a deprecated provider stays bundled whether or not anyone
+      // uses it, so only setup-level selection justifies checking its runtime. With
+      // selections, the map above is authoritative across every model surface.
+      if (selections === undefined && registration.deprecationNotice) {
         config = await load().catch(() => undefined);
         if (!config || !selectsProvider(config, id)) return [];
       }

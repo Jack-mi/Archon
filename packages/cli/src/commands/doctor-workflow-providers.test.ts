@@ -37,9 +37,12 @@ mock.module('./doctor-platforms', () => ({
   checkTelegram: hostCheck,
 }));
 const providerChecks = await import('./doctor-providers');
+let useRealProviderDiagnostics = false;
+const realCheckProviderDiagnostics = providerChecks.checkProviderDiagnostics;
 mock.module('./doctor-providers', () => ({
   ...providerChecks,
-  checkProviderDiagnostics: async () => [],
+  checkProviderDiagnostics: (...args: Parameters<typeof realCheckProviderDiagnostics>) =>
+    useRealProviderDiagnostics ? realCheckProviderDiagnostics(...args) : [],
 }));
 const { doctorCommand } = await import('./doctor');
 
@@ -254,4 +257,19 @@ test('provider selections use the run resolver across every selection surface', 
   const unused = await checkWorkflows();
   expect(unused.providerSelections?.has('pi')).toBe(false);
   expect(unused.providerSelections?.get('codex')).toEqual(new Set([undefined]));
+});
+
+test('normal doctor wiring skips Pi when Codex alone is selected', async () => {
+  useRealProviderDiagnostics = true;
+  process.env.CODEX_API_KEY = 'fake-scratch';
+  try {
+    await writeFile(join(project, '.archon/config.yaml'), `${configText}assistant: codex\n`);
+    clearConfigCache();
+    const result = await focusedDoctor();
+    expect(result.providerSelections?.has('pi')).toBe(false);
+    expect(result.exit).toBe(0);
+    expect(result.printed).toContain('pi diagnostics: present but unused');
+  } finally {
+    useRealProviderDiagnostics = false;
+  }
 });
