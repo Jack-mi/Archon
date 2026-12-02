@@ -7,7 +7,7 @@
   ],
   "type": "module",
   "scripts": {
-    "cli": "bun --cwd packages/cli src/cli.ts",
+    "cli": "bun packages/cli/src/cli.ts",
     "dev": "bun run scripts/dev.ts",
     "dev:server": "bun --filter @archon/server dev",
     "provision:docker": "bun --filter @archon/server provision:docker",

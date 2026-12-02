@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, clearConfigCache } from '@archon/core';
@@ -344,4 +344,40 @@ test('incomplete workflow discovery keeps installed-provider diagnostics as fall
   } finally {
     useRealProviderDiagnostics = false;
   }
+});
+
+test('the source launcher resolves project-local provider selections', async () => {
+  const launcher = join(root, 'source-launcher');
+  const sourceRoot = join(savedCwd, '..', '..');
+  const { scripts } = JSON.parse(await readFile(join(sourceRoot, 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  await mkdir(join(launcher, '.archon/workflows'), { recursive: true });
+  await mkdir(join(launcher, 'packages'), { recursive: true });
+  await symlink(join(sourceRoot, 'packages', 'cli'), join(launcher, 'packages', 'cli'));
+  await writeFile(
+    join(launcher, 'package.json'),
+    JSON.stringify({ name: 'archon-source-launcher', private: true, scripts: { cli: scripts.cli } })
+  );
+  await writeFile(join(launcher, '.archon/config.yaml'), `${configText}assistant: codex\n`);
+  await writeFile(
+    join(launcher, '.archon/workflows/probe.yaml'),
+    'name: probe\ndescription: Doctor fixture\nnodes:\n  - id: ai\n    provider: pi\n    prompt: hello\n'
+  );
+  const run = Bun.spawnSync({
+    cmd: ['bun', 'run', 'cli', 'doctor'],
+    cwd: launcher,
+    env: {
+      ...process.env,
+      ARCHON_HOME: join(root, 'home'),
+      CODEX_API_KEY: 'fake-scratch',
+      LOG_LEVEL: 'silent',
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const printed = `${run.stdout.toString()}${run.stderr.toString()}`;
+  expect(run.exitCode).toBe(1);
+  expect(printed).toContain('Pi provider requires a model');
+  expect(printed).toContain('Remedy: Configure a Pi model and its backend credentials');
 });

@@ -145,6 +145,42 @@ describe('provider diagnostics', () => {
       message: expect.stringContaining('Pi provider requires a model.'),
     });
   });
+
+  it('a usable Archon credential covers native Pi login', async () => {
+    clearRegistry();
+    registerCommunityProviders();
+    try {
+      const diagnose = mock(async () => ({
+        checks: [
+          {
+            id: 'pi-credentials',
+            label: 'Pi backend credentials',
+            status: 'fail' as const,
+            message: 'Backend credential status: not_connected',
+            remedy: 'Configure a Pi model and its backend credentials',
+          },
+        ],
+      }));
+      const checks = await checkProviderDiagnostics(
+        'pi',
+        { diagnose },
+        async () => ({ assistants: { claude: {}, codex: {}, pi: {} } }),
+        undefined,
+        new Map([['pi', new Set(['google/gemini-2.5-pro'])]]),
+        async vendor => {
+          expect(vendor).toBe('google');
+          return { state: 'usable', source: 'archon' };
+        }
+      );
+      expect(checks.find(check => check.label === 'pi: Pi backend credentials')).toEqual({
+        label: 'pi: Pi backend credentials',
+        status: 'pass',
+        message: 'uses the credential connected in Archon',
+      });
+    } finally {
+      clearRegistry();
+    }
+  });
 });
 
 describe('bundled deprecated providers', () => {

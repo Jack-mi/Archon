@@ -12,6 +12,7 @@ import { isProviderReceipt } from '@archon/plugin-manifest';
 import { scanReceipts } from '@archon/plugin-manifest/store';
 import { getPluginsPath, BUNDLED_VERSION, BUNDLED_IS_BINARY } from '@archon/paths';
 import type { MergedConfig } from '@archon/core';
+import type { CredentialStatus } from '@archon/provider-contract';
 import { loadMergedConfig, type CheckResult } from './doctor-check';
 import type { ProviderDiagnosticSelections } from './doctor-workflow-providers';
 
@@ -100,7 +101,10 @@ export async function checkProviderDiagnostics(
   provider?: Pick<IAgentProvider, 'diagnose'>,
   load: () => Promise<ProviderSelection> = () => loadMergedConfig(process.cwd()),
   signal: AbortSignal = AbortSignal.timeout(20_000),
-  selections?: ProviderDiagnosticSelections
+  selections?: ProviderDiagnosticSelections,
+  loadCredentialStatus: (
+    vendor: string | undefined
+  ) => Promise<CredentialStatus | undefined> = loadArchonCredentialStatus
 ): Promise<CheckResult[]> {
   const label = `${id} diagnostics`;
   try {
@@ -127,7 +131,9 @@ export async function checkProviderDiagnostics(
     for (const model of models) {
       const assistantConfig =
         model === undefined ? config.assistants[id] : { ...config.assistants[id], model };
-      const diagnostics = await provider.diagnose({ assistantConfig, signal });
+      const diagnostics: Awaited<
+        ReturnType<NonNullable<Pick<IAgentProvider, 'diagnose'>['diagnose']>>
+      > = await provider.diagnose({ assistantConfig, signal });
       checks.push(
         ...diagnostics.checks.map(check => {
           const status: CheckResult['status'] = check.status === 'ok' ? 'pass' : check.status;
@@ -138,6 +144,23 @@ export async function checkProviderDiagnostics(
           };
         })
       );
+      const registration = providerRegistry.get(id);
+      const vendor =
+        registration?.credentials.kind === 'static'
+          ? registration.credentials.vendorFor(model)
+          : undefined;
+      const storedCredential = await loadCredentialStatus(vendor).catch(() => undefined);
+      if (storedCredential?.state !== 'usable') continue;
+      const credentialIndex = diagnostics.checks.findIndex(
+        check => check.id === `${id}-credentials`
+      );
+      const credentialCheck = diagnostics.checks[credentialIndex];
+      if (!credentialCheck) continue;
+      checks[credentialIndex] = {
+        label: `${id}: ${credentialCheck.label}`,
+        status: 'pass',
+        message: 'uses the credential connected in Archon',
+      };
     }
     return checks;
   } catch (error) {
@@ -147,4 +170,16 @@ export async function checkProviderDiagnostics(
       { label, status: 'fail', message: error instanceof Error ? error.message : String(error) },
     ];
   }
+}
+
+async function loadArchonCredentialStatus(
+  vendor: string | undefined
+): Promise<CredentialStatus | undefined> {
+  if (!vendor) return undefined;
+  const cliId = process.env.ARCHON_USER_ID || process.env.USER || process.env.USERNAME;
+  if (!cliId) return undefined;
+  const { loadProviderDeps } = await import('./doctor-connected-providers');
+  const deps = await loadProviderDeps();
+  const user = await deps.findOrCreateUserByPlatformIdentity('cli', cliId, cliId);
+  return await deps.getStoredCredentialStatus(user.id, vendor);
 }
