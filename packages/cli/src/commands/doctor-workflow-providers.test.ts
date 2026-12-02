@@ -273,3 +273,75 @@ test('normal doctor wiring skips Pi when Codex alone is selected', async () => {
     useRealProviderDiagnostics = false;
   }
 });
+
+test('normal doctor wiring fails selected Pi without backend credentials', async () => {
+  useRealProviderDiagnostics = true;
+  const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousGeminiKey = process.env.GEMINI_API_KEY;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'pi-agent');
+  delete process.env.GEMINI_API_KEY;
+  await mkdir(process.env.PI_CODING_AGENT_DIR, { recursive: true });
+  await writeFile(join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), '{}');
+  try {
+    for (const [, extraConfig, body] of [
+      ['default assistant', 'assistant: pi\n', '  - id: ai\n    prompt: hello\n'],
+      [
+        'assistant config',
+        'assistant: codex\nassistants:\n  pi:\n    model: google/gemini-2.5-pro\n',
+        '  - id: ai\n    prompt: hello\n',
+      ],
+      [
+        'tier',
+        'assistant: codex\ntiers:\n  large:\n    provider: pi\n    model: google/gemini-2.5-pro\n',
+        '  - id: ai\n    model: large\n    prompt: hello\n',
+      ],
+      [
+        'alias',
+        "assistant: codex\naliases:\n  '@pi':\n    provider: pi\n    model: google/gemini-2.5-pro\n",
+        "  - id: ai\n    model: '@pi'\n    prompt: hello\n",
+      ],
+      [
+        'node provider',
+        'assistant: codex\n',
+        '  - id: ai\n    provider: pi\n    model: google/gemini-2.5-pro\n    prompt: hello\n',
+      ],
+    ] as const) {
+      await writeFile(join(project, '.archon/config.yaml'), configText + extraConfig);
+      await workflow(body);
+      clearConfigCache();
+      const result = await focusedDoctor();
+      expect(result.providerSelections?.get('pi')).toBeDefined();
+      expect(result.exit).toBe(1);
+      expect(result.printed).toMatch(
+        /pi: Pi backend credentials:.*status: (not_connected|check_failed)/s
+      );
+      expect(result.printed).toContain('Remedy: Configure a Pi model and its backend credentials');
+      expect(result.printed).not.toContain('pi diagnostics: present but unused');
+    }
+  } finally {
+    if (previousPiAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;
+    if (previousGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousGeminiKey;
+    useRealProviderDiagnostics = false;
+  }
+});
+
+test('incomplete workflow discovery keeps installed-provider diagnostics as fallback', async () => {
+  useRealProviderDiagnostics = true;
+  process.env.CODEX_API_KEY = 'fake-scratch';
+  try {
+    await writeFile(join(project, '.archon/config.yaml'), `${configText}assistant: codex\n`);
+    await workflow('  - id: ai\n    provider: codex\n    prompt: hello\n');
+    await rm(join(project, '.archon/workflows/probe.yaml'));
+    await writeFile(join(project, '.archon/workflows/broken.yaml'), 'not workflow yaml: [\n');
+    clearConfigCache();
+    const result = await focusedDoctor();
+    expect(result.files.status).toBe('fail');
+    expect(result.exit).toBe(1);
+    expect(result.printed).toContain('pi: Pi backend credentials');
+    expect(result.printed).not.toContain('pi diagnostics: present but unused');
+  } finally {
+    useRealProviderDiagnostics = false;
+  }
+});

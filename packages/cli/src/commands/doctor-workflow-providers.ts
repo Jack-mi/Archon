@@ -59,19 +59,42 @@ export async function checkWorkflows(cwd = process.cwd()): Promise<WorkflowCheck
     errors.length > 0
       ? files('fail', errors.map(error => `${error.filename}: ${error.error}`).join('\n'))
       : files('pass', `${workflows.length} workflow(s) load`);
-  const withProviders = (check: CheckResult, allowEmptyProviderInventory = false) => ({
-    files: filesCheck,
-    providers: check,
-    allowEmptyProviderInventory,
-    providerSelections: deriveProviderSelections(config, workflows),
-  });
-  if (config.assistant !== undefined)
-    return withProviders(providers('skip', 'default provider configured'));
+  const withProviders = (
+    check: CheckResult,
+    allowEmptyProviderInventory = false,
+    selections?: ProviderDiagnosticSelections
+  ) => {
+    return {
+      files: filesCheck,
+      providers: check,
+      allowEmptyProviderInventory,
+      providerSelections: selections,
+    };
+  };
+  if (errors.length > 0) {
+    if (config.assistant === undefined) {
+      const selection = checkProviderSelection(config, workflows);
+      const check =
+        selection.check.status === 'pass'
+          ? providers('skip', 'not every workflow file loaded; see Workflow files')
+          : selection.check;
+      return withProviders(check, false, undefined);
+    }
+    // A failed file may select any provider; installed diagnostics are the safe fallback.
+    return withProviders(providers('skip', 'default provider configured'), false, undefined);
+  }
   const selection = checkProviderSelection(config, workflows);
-  if (selection.check.status === 'pass' && errors.length > 0)
-    // A file that did not load may still need a provider, so do not vouch for an empty inventory.
-    return withProviders(providers('skip', 'not every workflow file loaded; see Workflow files'));
-  return withProviders(selection.check, selection.allowEmptyProviderInventory);
+  if (config.assistant !== undefined)
+    return withProviders(
+      providers('skip', 'default provider configured'),
+      false,
+      deriveProviderSelections(config, workflows)
+    );
+  return withProviders(
+    selection.check,
+    selection.allowEmptyProviderInventory,
+    deriveProviderSelections(config, workflows)
+  );
 }
 
 type MergedConfig = Awaited<ReturnType<typeof loadMergedConfig>>;
