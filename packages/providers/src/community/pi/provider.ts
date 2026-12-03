@@ -119,13 +119,7 @@ export class PiProvider implements IAgentProvider {
       id: 'pi-credentials',
       label: 'Pi backend credentials',
       status:
-        credential.state === 'usable'
-          ? 'ok'
-          : credential.state === 'not_checked'
-            ? 'skip'
-            : credential.state === 'check_failed'
-              ? 'fail'
-              : 'warn',
+        credential.state === 'usable' ? 'ok' : credential.state === 'not_checked' ? 'skip' : 'fail',
       message: `Backend credential status: ${credential.state}${'evidence' in credential ? `: ${credential.evidence}` : ''}`,
       ...(credential.state === 'usable'
         ? {}
