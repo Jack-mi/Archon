@@ -207,6 +207,8 @@ Key-based backends read these variables:
 
 The full map is generated from the installed Pi SDK (`bun run generate:pi-vendor-map`) and covers every other key-based backend, such as DeepSeek, Together, Fireworks and Azure OpenAI. Amazon Bedrock and Google Vertex use ambient cloud credentials (the AWS chain or gcloud ADC).
 
+`archon doctor` fails when a selected, credential-requiring Pi model has no matching credential. Local and custom endpoints are the exception: doctor skips their credential check because Pi connects without one.
+
 For Anthropic models, use `provider: claude` with a Claude subscription, or give Pi an `ANTHROPIC_API_KEY`. Claude Pro or Max OAuth through Pi, including a native `pi /login` session, is not supported: Anthropic can reject Pi's default system prompt on subscription tokens. Archon never delivers its stored Claude subscription to Pi.
 
 Local and custom endpoints need no Archon configuration. Register them in `~/.pi/agent/models.json` as Pi documents, then reference them as `<pi-provider-id>/<model-id>`. With no credential found, Archon continues and Pi connects to the endpoint.

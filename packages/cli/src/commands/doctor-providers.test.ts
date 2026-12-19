@@ -90,6 +90,97 @@ describe('provider diagnostics', () => {
       { label: 'custom diagnostics', status: 'fail', message: 'plugin failed' },
     ]);
   });
+
+  it('an omitted provider is present but unused and is not diagnosed', async () => {
+    const diagnose = mock(async () => ({ checks: [] }));
+    const checks = await checkProviderDiagnostics(
+      'pi',
+      { diagnose },
+      async () => ({ assistants: { claude: {}, codex: {} } }),
+      undefined,
+      new Map()
+    );
+    expect(checks).toEqual([
+      { label: 'pi diagnostics', status: 'skip', message: 'present but unused' },
+    ]);
+    expect(diagnose).not.toHaveBeenCalled();
+  });
+
+  it('diagnoses each selected model with that model as its assistant default', async () => {
+    const diagnose = mock(async () => ({
+      checks: [{ id: 'one', label: 'One', status: 'ok' as const, message: 'healthy' }],
+    }));
+    const checks = await checkProviderDiagnostics(
+      'pi',
+      { diagnose },
+      async () => ({
+        assistants: { claude: {}, codex: {}, pi: { model: 'pi/configured' } },
+      }),
+      undefined,
+      new Map([['pi', new Set(['pi/model-a', 'pi/model-b'])]])
+    );
+    expect(diagnose).toHaveBeenNthCalledWith(1, {
+      assistantConfig: { model: 'pi/model-a' },
+      signal: expect.any(AbortSignal),
+    });
+    expect(diagnose).toHaveBeenNthCalledWith(2, {
+      assistantConfig: { model: 'pi/model-b' },
+      signal: expect.any(AbortSignal),
+    });
+    expect(checks).toHaveLength(2);
+  });
+
+  it('a selected Pi without a model keeps the provider remedy', async () => {
+    const { PiProvider } = await import('@archon/providers/community/pi');
+    const checks = await checkProviderDiagnostics(
+      'pi',
+      new PiProvider(),
+      async () => ({ assistants: { claude: {}, codex: {}, pi: {} } }),
+      undefined,
+      new Map([['pi', new Set([undefined])]])
+    );
+    expect(checks.find(check => check.label === 'pi: Pi backend credentials')).toEqual({
+      label: 'pi: Pi backend credentials',
+      status: 'fail',
+      message: expect.stringContaining('Pi provider requires a model.'),
+    });
+  });
+
+  it('a usable Archon credential covers native Pi login', async () => {
+    clearRegistry();
+    registerCommunityProviders();
+    try {
+      const diagnose = mock(async () => ({
+        checks: [
+          {
+            id: 'pi-credentials',
+            label: 'Pi backend credentials',
+            status: 'fail' as const,
+            message: 'Backend credential status: not_connected',
+            remedy: 'Configure a Pi model and its backend credentials',
+          },
+        ],
+      }));
+      const checks = await checkProviderDiagnostics(
+        'pi',
+        { diagnose },
+        async () => ({ assistants: { claude: {}, codex: {}, pi: {} } }),
+        undefined,
+        new Map([['pi', new Set(['google/gemini-2.5-pro'])]]),
+        async vendor => {
+          expect(vendor).toBe('google');
+          return { state: 'usable', source: 'archon' };
+        }
+      );
+      expect(checks.find(check => check.label === 'pi: Pi backend credentials')).toEqual({
+        label: 'pi: Pi backend credentials',
+        status: 'pass',
+        message: 'uses the credential connected in Archon',
+      });
+    } finally {
+      clearRegistry();
+    }
+  });
 });
 
 describe('bundled deprecated providers', () => {
@@ -142,6 +233,28 @@ describe('bundled deprecated providers', () => {
       });
       expect(checks).toEqual([]);
       expect(diagnose).not.toHaveBeenCalled();
+    }
+  );
+
+  const explicitSelections = [
+    ['workflow node', new Map([['old', new Set([undefined])]])] as const,
+    ['tier', new Map([['old', new Set(['old/model'])]])] as const,
+    ['alias', new Map([['old', new Set(['old/model'])]])] as const,
+  ];
+  it.each(explicitSelections)(
+    'selection through a $selection runs deprecated provider diagnostics',
+    async (_selection, selections) => {
+      const checks = await checkProviderDiagnostics(
+        'old',
+        undefined,
+        async () => ({ assistant: 'codex', assistants: { claude: {}, codex: {} } }),
+        undefined,
+        selections
+      );
+      expect(checks).toEqual([
+        { label: 'old: Runtime', status: 'fail', message: 'old executable not found on PATH' },
+      ]);
+      expect(diagnose).toHaveBeenCalled();
     }
   );
 

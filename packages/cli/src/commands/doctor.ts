@@ -29,7 +29,17 @@ async function runDefaultChecks(env: NodeJS.ProcessEnv): Promise<CheckOutcome[]>
     Promise.resolve(workflows.files),
     Promise.resolve(workflows.providers),
     checkInstalledProviders(undefined, undefined, workflows.allowEmptyProviderInventory),
-    ...providerRegistry.list().map(provider => checkProviderDiagnostics(provider.id)),
+    ...providerRegistry
+      .list()
+      .map(provider =>
+        checkProviderDiagnostics(
+          provider.id,
+          undefined,
+          undefined,
+          undefined,
+          workflows.providerSelections
+        )
+      ),
     checkGitHubApp(env),
     checkAssistantLogin(env),
     checkProviderDeprecation(),

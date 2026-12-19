@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, clearConfigCache } from '@archon/core';
@@ -7,6 +7,7 @@ import { setPlatformPolicies } from '@archon/core/platforms/registry';
 import { removeTempTree } from '@archon/paths/test-utils';
 import { clearRegistry, providerRegistry, registerProvider } from '@archon/providers';
 import { registerBuiltinProviders } from '@archon/providers/in-process';
+import { registerCommunityProviders } from '@archon/providers/in-process';
 import { descriptor } from '@archon/providers/claude/descriptor';
 import type { CheckResult } from './doctor-check';
 import { checkInstalledProviders } from './doctor-providers';
@@ -36,9 +37,12 @@ mock.module('./doctor-platforms', () => ({
   checkTelegram: hostCheck,
 }));
 const providerChecks = await import('./doctor-providers');
+let useRealProviderDiagnostics = false;
+const realCheckProviderDiagnostics = providerChecks.checkProviderDiagnostics;
 mock.module('./doctor-providers', () => ({
   ...providerChecks,
-  checkProviderDiagnostics: async () => [],
+  checkProviderDiagnostics: (...args: Parameters<typeof realCheckProviderDiagnostics>) =>
+    useRealProviderDiagnostics ? realCheckProviderDiagnostics(...args) : [],
 }));
 const { doctorCommand } = await import('./doctor');
 
@@ -61,6 +65,7 @@ beforeEach(async () => {
   clearRegistry();
   clearConfigCache();
   registerBuiltinProviders();
+  registerCommunityProviders();
   await writeFile(join(project, '.archon/config.yaml'), configText);
   output = spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -208,4 +213,171 @@ test('a workflow file that does not load fails Workflow files with or without a 
     expectBrokenFile(withDefault);
     expect(withDefault.providers.status).toBe('skip');
   }
+});
+
+test('provider selections use the run resolver across every selection surface', async () => {
+  for (const [, text, expected] of [
+    ['default assistant', `${configText}assistant: pi\n`, new Set([undefined])],
+    [
+      'assistant config',
+      `${configText}assistant: codex\nassistants:\n  pi:\n    model: pi/model\n`,
+      new Set(['pi/model']),
+    ],
+    [
+      'tier',
+      `${configText}assistant: codex\ntiers:\n  large:\n    provider: pi\n    model: pi/model\n`,
+      new Set(['pi/model']),
+    ],
+    [
+      'alias',
+      `${configText}assistant: codex\naliases:\n  '@pi':\n    provider: pi\n    model: pi/model\n`,
+      new Set(['pi/model']),
+    ],
+  ] as const) {
+    await writeFile(join(project, '.archon/config.yaml'), text);
+    clearConfigCache();
+    await workflow('  - id: ai\n    prompt: hello\n');
+    const result = await checkWorkflows();
+    expect(result.providerSelections?.get('pi')).toEqual(expected);
+  }
+  await writeFile(join(project, '.archon/config.yaml'), configText);
+  clearConfigCache();
+  for (const body of [
+    '  - id: ai\n    provider: pi\n    prompt: hello\n',
+    '  - id: ai\n    provider: pi\n    model: pi/model\n    prompt: hello\n',
+  ]) {
+    await workflow(body);
+    const result = await checkWorkflows();
+    expect(result.providerSelections?.get('pi')).toEqual(
+      new Set(body.includes('model:') ? ['pi/model'] : [undefined])
+    );
+    expect(result.providers.status).toBe('pass');
+  }
+  await workflow('  - id: ai\n    provider: codex\n    prompt: hello\n');
+  const unused = await checkWorkflows();
+  expect(unused.providerSelections?.has('pi')).toBe(false);
+  expect(unused.providerSelections?.get('codex')).toEqual(new Set([undefined]));
+});
+
+test('normal doctor wiring skips Pi when Codex alone is selected', async () => {
+  useRealProviderDiagnostics = true;
+  process.env.CODEX_API_KEY = 'fake-scratch';
+  try {
+    await writeFile(join(project, '.archon/config.yaml'), `${configText}assistant: codex\n`);
+    clearConfigCache();
+    const result = await focusedDoctor();
+    expect(result.providerSelections?.has('pi')).toBe(false);
+    expect(result.exit).toBe(0);
+    expect(result.printed).toContain('pi diagnostics: present but unused');
+  } finally {
+    useRealProviderDiagnostics = false;
+  }
+});
+
+test('normal doctor wiring fails selected Pi without backend credentials', async () => {
+  useRealProviderDiagnostics = true;
+  const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousGeminiKey = process.env.GEMINI_API_KEY;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'pi-agent');
+  delete process.env.GEMINI_API_KEY;
+  await mkdir(process.env.PI_CODING_AGENT_DIR, { recursive: true });
+  await writeFile(join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), '{}');
+  try {
+    for (const [, extraConfig, body] of [
+      ['default assistant', 'assistant: pi\n', '  - id: ai\n    prompt: hello\n'],
+      [
+        'assistant config',
+        'assistant: codex\nassistants:\n  pi:\n    model: google/gemini-2.5-pro\n',
+        '  - id: ai\n    prompt: hello\n',
+      ],
+      [
+        'tier',
+        'assistant: codex\ntiers:\n  large:\n    provider: pi\n    model: google/gemini-2.5-pro\n',
+        '  - id: ai\n    model: large\n    prompt: hello\n',
+      ],
+      [
+        'alias',
+        "assistant: codex\naliases:\n  '@pi':\n    provider: pi\n    model: google/gemini-2.5-pro\n",
+        "  - id: ai\n    model: '@pi'\n    prompt: hello\n",
+      ],
+      [
+        'node provider',
+        'assistant: codex\n',
+        '  - id: ai\n    provider: pi\n    model: google/gemini-2.5-pro\n    prompt: hello\n',
+      ],
+    ] as const) {
+      await writeFile(join(project, '.archon/config.yaml'), configText + extraConfig);
+      await workflow(body);
+      clearConfigCache();
+      const result = await focusedDoctor();
+      expect(result.providerSelections?.get('pi')).toBeDefined();
+      expect(result.exit).toBe(1);
+      expect(result.printed).toMatch(
+        /pi: Pi backend credentials:.*status: (not_connected|check_failed)/s
+      );
+      expect(result.printed).toContain('Remedy: Configure a Pi model and its backend credentials');
+      expect(result.printed).not.toContain('pi diagnostics: present but unused');
+    }
+  } finally {
+    if (previousPiAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;
+    if (previousGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousGeminiKey;
+    useRealProviderDiagnostics = false;
+  }
+});
+
+test('incomplete workflow discovery keeps installed-provider diagnostics as fallback', async () => {
+  useRealProviderDiagnostics = true;
+  process.env.CODEX_API_KEY = 'fake-scratch';
+  try {
+    await writeFile(join(project, '.archon/config.yaml'), `${configText}assistant: codex\n`);
+    await workflow('  - id: ai\n    provider: codex\n    prompt: hello\n');
+    await rm(join(project, '.archon/workflows/probe.yaml'));
+    await writeFile(join(project, '.archon/workflows/broken.yaml'), 'not workflow yaml: [\n');
+    clearConfigCache();
+    const result = await focusedDoctor();
+    expect(result.files.status).toBe('fail');
+    expect(result.exit).toBe(1);
+    expect(result.printed).toContain('pi: Pi backend credentials');
+    expect(result.printed).not.toContain('pi diagnostics: present but unused');
+  } finally {
+    useRealProviderDiagnostics = false;
+  }
+});
+
+test('the source launcher resolves project-local provider selections', async () => {
+  const launcher = join(root, 'source-launcher');
+  const sourceRoot = join(savedCwd, '..', '..');
+  const { scripts } = JSON.parse(await readFile(join(sourceRoot, 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  await mkdir(join(launcher, '.archon/workflows'), { recursive: true });
+  await mkdir(join(launcher, 'packages'), { recursive: true });
+  await symlink(join(sourceRoot, 'packages', 'cli'), join(launcher, 'packages', 'cli'));
+  await writeFile(
+    join(launcher, 'package.json'),
+    JSON.stringify({ name: 'archon-source-launcher', private: true, scripts: { cli: scripts.cli } })
+  );
+  await writeFile(join(launcher, '.archon/config.yaml'), `${configText}assistant: codex\n`);
+  await writeFile(
+    join(launcher, '.archon/workflows/probe.yaml'),
+    'name: probe\ndescription: Doctor fixture\nnodes:\n  - id: ai\n    provider: pi\n    prompt: hello\n'
+  );
+  const run = Bun.spawnSync({
+    cmd: ['bun', 'run', 'cli', 'doctor'],
+    cwd: launcher,
+    env: {
+      ...process.env,
+      ARCHON_HOME: join(root, 'home'),
+      CODEX_API_KEY: 'fake-scratch',
+      LOG_LEVEL: 'silent',
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const printed = `${run.stdout.toString()}${run.stderr.toString()}`;
+  expect(run.exitCode).toBe(1);
+  expect(printed).toContain('Pi provider requires a model');
+  expect(printed).toContain('Remedy: Configure a Pi model and its backend credentials');
 });
